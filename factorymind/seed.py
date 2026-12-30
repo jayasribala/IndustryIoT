@@ -3,12 +3,14 @@
 The storage values are typical figures and are NOT yet checked against FAO,
 USDA or APEDA, so every profile is saved with verified = 0.
 
-Run:  python -m factorymind.seed
+The app starts with an empty database. To fill it with sample batches, run:
+
+    python -m factorymind.seed
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta
 
-from . import db
+from . import db, operations
 
 # name, category, temp min, temp max, RH min, RH max, shelf life (days)
 PRODUCTS = [
@@ -22,21 +24,32 @@ PRODUCTS = [
     ("coriander", "leaf", 0, 2, 95, 100, 14),
 ]
 
-ROOMS = {"R1": "tomato", "R2": "banana", "R3": "spinach", "R4": "onion",
-         "R5": "potato", "R6": "mango"}
+# room, kind, temp min, temp max, RH min, RH max, products it takes
+ROOMS = [
+    ("G1", "good", 0, 2, 95, 100, ("spinach", "coriander", "carrot")),
+    ("G2", "good", 0, 2, 65, 70, ("onion",)),
+    ("G3", "good", 7, 10, 90, 95, ("potato",)),
+    ("G4", "good", 10, 13, 85, 90, ("tomato", "mango")),
+    ("G5", "good", 13, 14, 90, 95, ("banana",)),
+    # Three moderate rooms. Stock stays 3 days at most, so humidity is a compromise.
+    ("M1", "moderate", 0, 2, 65, 100, ("spinach", "coriander", "carrot", "onion")),
+    ("M2", "moderate", 9.5, 10.5, 85, 95, ("tomato", "mango", "potato")),
+    ("M3", "moderate", 13, 14, 90, 95, ("banana",)),
+]
 
-# product, kg, grade, days ago, room
-SAMPLE_BATCHES = [
-    ("tomato", 500, "good", 5, "R1"),
-    ("tomato", 320, "good", 2, "R1"),
-    ("tomato", 40, "bad", 2, None),
-    ("banana", 800, "good", 4, "R2"),
-    ("spinach", 120, "good", 1, "R3"),
-    ("onion", 1500, "good", 20, "R4"),
+# product, grade, kg, days ago
+SAMPLE_DELIVERIES = [
+    ("tomato", "good", 120, 0), ("tomato", "moderate", 70, 0), ("tomato", "bad", 15, 0),
+    ("mango", "good", 100, 1), ("mango", "moderate", 60, 1), ("mango", "bad", 10, 1),
+    ("potato", "good", 150, 2), ("potato", "moderate", 40, 2),
+    ("banana", "good", 130, 3), ("banana", "moderate", 45, 1), ("banana", "bad", 12, 1),
+    ("carrot", "good", 90, 1), ("coriander", "good", 40, 0), ("coriander", "bad", 8, 0),
+    ("onion", "good", 200, 6),       # over 5 days: moves to a moderate room
+    ("spinach", "moderate", 40, 4),  # over 3 days: goes to the garbage room
 ]
 
 
-def seed(conn) -> None:
+def seed(conn, samples=True) -> None:
     """Safe to run more than once: existing rows are left as they are."""
     with conn:
         conn.executemany(
@@ -44,24 +57,20 @@ def seed(conn) -> None:
             " rh_min, rh_max, shelf_life_days) VALUES (?, ?, ?, ?, ?, ?, ?)",
             PRODUCTS,
         )
-        for room_id, product in ROOMS.items():
+        conn.execute("INSERT OR IGNORE INTO rooms (room_id, kind) VALUES (?, 'garbage')",
+                     (db.GARBAGE,))
+        for room_id, kind, low, high, rh_low, rh_high, products in ROOMS:
             conn.execute(
-                "INSERT OR IGNORE INTO rooms (room_id, product, setpoint_c, setpoint_rh)"
-                " SELECT ?, name, (temp_min_c + temp_max_c) / 2, (rh_min + rh_max) / 2"
-                " FROM products WHERE name = ?",
-                (room_id, product),
-            )
-    if conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0]:
+                "INSERT OR IGNORE INTO rooms VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (room_id, kind, (low + high) / 2, (rh_low + rh_high) / 2,
+                 low, high, rh_low, rh_high))
+            conn.executemany("INSERT OR IGNORE INTO allocation VALUES (?, ?, ?)",
+                             [(p, kind, room_id) for p in products])
+    if not samples or conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0]:
         return
-    now = datetime.now(timezone.utc)
-    for product, kg, grade, days_ago, room_id in SAMPLE_BATCHES:
-        received = (now - timedelta(days=days_ago)).isoformat(timespec="seconds")
-        batch_id = db.add_batch(conn, product, kg, grade, received)
-        if room_id:
-            with conn:
-                conn.execute("UPDATE batches SET package_status = 'good' WHERE batch_id = ?",
-                             (batch_id,))
-            db.store_batch(conn, batch_id, room_id)
+    for product, grade, kg, days_ago in SAMPLE_DELIVERIES:
+        day = (date.today() - timedelta(days=days_ago)).isoformat()
+        operations.receive_lot(conn, product, day, {grade: kg})
 
 
 if __name__ == "__main__":

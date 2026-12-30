@@ -75,10 +75,13 @@ function sparkline(values, low, high) {
   return svg;
 }
 
+const roomTitle = (r) => r.kind === "garbage" ? "Garbage room"
+  : `${r.room_id} · ${r.kind === "good" ? "Good" : "Moderate"} · ${r.products}`;
+
 function roomCard(room, failed) {
   const now = room.now;
   return el("div", { class: room.alert ? "card alarm" : "card" },
-    el("h2", {}, `${room.room_id} · ${room.product}`),
+    el("h2", {}, roomTitle(room)),
     el("p", { class: "big" }, now ? `${now.temp_c.toFixed(1)} °C` : "no data"),
     el("p", {}, now ? `${now.rh.toFixed(0)}% humidity · door ${now.door_open ? "open" : "closed"}` : ""),
     el("p", { class: "hint" }, `Set ${room.setpoint_c} °C · safe ${room.temp_min_c} to ${room.temp_max_c} °C`),
@@ -96,69 +99,61 @@ function options(select, values) {
 }
 
 function render(state) {
-  const { rooms, batches, alerts, proposals, faults } = state;
+  const { rooms, batches, alerts, notices, faults } = state;
   document.querySelectorAll(".products").forEach((s) => options(s, state.products.map((p) => p.name)));
-  if (!$("#model-product").textContent) showModels();
-  document.querySelectorAll(".room-ids").forEach((s) => options(s, rooms.map((r) => r.room_id)));
 
-  show("#alerts", alerts, () => alerts.map((a) => el("p", { class: "alert" }, `⚠ ${a.message}`)));
-  show("#proposals", proposals, () => proposals.map((p) => el("div", { class: "card" },
-    el("p", {}, `Approval needed: set ${p.room_id} to ${p.setpoint_c} °C and ${p.setpoint_rh}% (${p.reason})`),
-    button("Approve", () => act("/api/proposal", { id: p.id, approve: true }, () => `${p.room_id} setpoint changed`)),
-    button("Reject", () => act("/api/proposal", { id: p.id, approve: false }, () => "Proposal rejected")))));
-  $("#rooms").replaceChildren(...rooms.map((r) => roomCard(r, faults.includes(r.room_id))));
+  const messages = [...notices, ...alerts.map((a) => a.message)];
+  show("#alerts", messages, () => messages.map((m) => el("p", { class: "alert" }, `⚠ ${m}`)));
+  $("#rooms").replaceChildren(...rooms.filter((r) => r.kind !== "garbage")
+    .map((r) => roomCard(r, faults.includes(r.room_id))));
 
-  batchList = batches;
-  showSensors();
-  const waiting = batches.filter((b) => b.grade !== "bad" && !b.package_status);
-  show("#waiting", waiting, () => waiting.map((b) => el("option", { value: b.batch_id })));
-  show("#waiting-list", waiting, () => [table(["Batch", "Product", "Shock g", "Tilt °", "Max °C", ""],
-    waiting.map((b) => [b.batch_id, b.product, b.max_shock_g, b.max_tilt_deg, b.max_temp_c,
-      button("Select", () => { form2().batch_id.value = b.batch_id; resetCheck(); showSensors(); })]))]);
-
-  const damaged = batches.filter((b) => b.package_status === "damaged");
-  show("#damaged-list", damaged, () => [table(["Batch", "Product", "Why", "Action"],
-    damaged.map((b) => [b.batch_id, b.product, b.reason, b.action === "reject" ? "rejected" : el("span", {},
-      button("Repack", () => act("/api/damaged", { batch_id: b.batch_id, action: "repack" }, () => `${b.batch_id} repacked, check it again`)),
-      button("Reject", () => act("/api/damaged", { batch_id: b.batch_id, action: "reject" }, () => `${b.batch_id} rejected`)))]))]);
-
-  const inStock = batches.filter((b) => b.room_id && !b.dispatched_at)
-    .sort((a, b) => a.use_by.localeCompare(b.use_by) || a.batch_id.localeCompare(b.batch_id));
-  const ready = (r) => r.setpoint_c >= r.temp_min_c && r.setpoint_c <= r.temp_max_c;
-  show("#stock", [inStock.map((b) => [b.batch_id, b.quantity_kg, b.days_left]), rooms.map((r) => [r.product, r.setpoint_c, r.alert])], () =>
-    rooms.map((r) => el("div", { class: r.alert ? "card alarm" : "card" },
-      el("h2", {}, `${r.room_id} · ${r.product}`),
-      el("p", { class: "hint" }, ready(r) ? `Set ${r.setpoint_c} °C` : "Waiting for setpoint approval"),
-      table(["Batch", "Grade", "kg", "Days left"], inStock.filter((b) => b.room_id === r.room_id).map((b) =>
-        [b.batch_id, b.grade, b.quantity_kg, b.days_left < 0 ? el("span", { class: "bad" }, "expired") : b.days_left])))));
-
-  const toStore = batches.filter((b) => b.package_status === "good" && !b.room_id && !b.dispatched_at);
-  show("#to-store", toStore, () => [table(["Batch", "Product", "kg", "Why"], toStore.map((b) =>
-    [b.batch_id, b.product, b.quantity_kg,
-      rooms.some((r) => r.product === b.product) ? "approve the room setpoint" : "give an empty room to this product"]))]);
+  const inStock = batches.filter((b) => b.room_id && b.room_id !== "GARBAGE" && !b.dispatched_at)
+    .sort((a, b) => (a.grade !== "moderate") - (b.grade !== "moderate")
+      || a.expires_on.localeCompare(b.expires_on) || a.batch_id.localeCompare(b.batch_id));
+  const garbage = batches.filter((b) => b.room_id === "GARBAGE" && !b.disposed_at);
+  const roomKey = [inStock.map((b) => [b.batch_id, b.quantity_kg, b.days_left, b.room_id]), rooms.map((r) => r.alert)];
+  for (const kind of ["good", "moderate"]) {
+    show(`#${kind}-rooms`, roomKey, () => rooms.filter((r) => r.kind === kind).map((r) => {
+      const held = inStock.filter((b) => b.room_id === r.room_id);
+      const total = Math.round(held.reduce((sum, b) => sum + b.quantity_kg, 0) * 100) / 100;
+      return el("div", { class: r.alert ? "card alarm" : "card" },
+        el("h2", {}, `Room ${r.room_id} · ${r.products}`),
+        el("p", { class: "hint" }, `${r.temp_min_c} to ${r.temp_max_c} °C · ${held.length} pack(s) · ${total} kg`),
+        table(["Batch", "Product", "kg", "Expiry", "Days left"],
+          held.map((b) => [b.batch_id, b.product, b.quantity_kg, b.expires_on, b.days_left])));
+    }));
+  }
+  show("#garbage-room", garbage.map((b) => b.batch_id), () => [
+    table(["Batch", "Product", "kg", "Why"], garbage.map((b) => [b.batch_id, b.product, b.quantity_kg, b.discard_reason])),
+    garbage.length ? button("Mark as taken away", () =>
+      act("/api/garbage", {}, (x) => `${x.count} item(s) removed from the garbage room`)) : ""]);
   stockList = inStock;
   showPick();
 
   const days = {};
   for (const b of batches) {
     const key = `${b.received_at.slice(0, 10)} ${b.product}`;
-    days[key] ??= { good: 0, moderate: 0, bad: 0 };
-    days[key][b.grade] += b.quantity_kg;
+    days[key] ??= { good: 0, moderate: 0, bad: 0, goodExpiry: null, moderateExpiry: null };
+    days[key][b.received_grade] += b.quantity_kg;
+    if (b.received_grade !== "bad") days[key][`${b.received_grade}Expiry`] = b.expires_on;
   }
   const kg = (n) => Math.round(n * 10) / 10;
-  show("#received", days, () => [table(["Date", "Product", "Good kg", "Moderate kg", "Bad kg", "Total kg"],
-    Object.entries(days).sort().reverse().map(([key, d]) => [...key.split(" "), kg(d.good), kg(d.moderate), kg(d.bad), kg(d.good + d.moderate + d.bad)]))]);
+  show("#received", days, () => [table(
+    ["Date", "Product", "Good kg", "Good expiry", "Moderate kg", "Moderate expiry", "Bad kg", "Total kg"],
+    Object.entries(days).sort().reverse().map(([key, d]) => [...key.split(" "), kg(d.good), d.goodExpiry,
+      kg(d.moderate), d.moderateExpiry, kg(d.bad), kg(d.good + d.moderate + d.bad)]))]);
 
-  show("#batches", batches, () => [table(["Batch", "Product", "kg", "Grade", "Package", "Room", "Destination", "ETA (UTC)"],
-    batches.map((b) => [b.batch_id, b.product, b.quantity_kg, b.grade, b.package_status, b.room_id,
-      b.destination, b.eta && b.eta.slice(0, 16).replace("T", " ")]))]);
+  show("#batches", batches, () => [table(
+    ["Batch", "Product", "kg", "Grade", "Expiry", "Room", "Destination", "ETA (UTC)"],
+    batches.map((b) => [b.batch_id, b.product, b.quantity_kg, b.grade, b.expires_on,
+      b.room_id, b.destination, b.eta && b.eta.slice(0, 16).replace("T", " ")]))]);
 }
 
 async function refresh() {
   try {
     const state = await (await fetch("/api/state")).json();
     // The screens are read from disk each time, but the server only changes on restart.
-    if (state.batches.length && !("use_by" in state.batches[0])) {
+    if (!state.notices) {
       notice("The app was updated. Press Ctrl+C where it is running and start it again.", true);
       $("#live").textContent = "restart needed";
       return;
@@ -170,10 +165,8 @@ async function refresh() {
   }
 }
 
-// Module 1: compare delivery photos with the model images of good produce.
+// Module 1: receive, grade, pack and allot rooms.
 const form1 = () => $("#receive-form");
-const modelUrl = (product, name) => `/api/model/image?product=${encodeURIComponent(product)}&name=${encodeURIComponent(name)}`;
-let modelNames = [];
 
 // A picture on a canvas, at most `size` pixels on its longer side.
 async function toCanvas(blob, size) {
@@ -186,52 +179,6 @@ async function toCanvas(blob, size) {
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
-
-function hsv(r, g, b) {
-  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
-  let h = 0;
-  if (d) h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  return [h * 60, max ? d / max : 0, max / 255];
-}
-
-const isBackground = (s, v) => v > 0.72 && s < 0.18;
-
-function eachPixel(canvas, visit) {
-  const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
-  for (let i = 0; i < data.data.length; i += 4) {
-    const [h, s, v] = hsv(data.data[i], data.data[i + 1], data.data[i + 2]);
-    if (!isBackground(s, v)) visit(h, s, v, i, data.data);
-  }
-  return data;
-}
-
-// The colours of good produce: which hues occur, and how dull or dark each one gets.
-async function learnGood(product) {
-  const bins = Array.from({ length: 24 }, () => ({ s: [], v: [] }));
-  let total = 0;
-  for (const name of modelNames) {
-    const canvas = await toCanvas(await (await fetch(modelUrl(product, name))).blob(), 200);
-    eachPixel(canvas, (h, s, v) => {
-      const bin = bins[Math.floor(h / 15) % 24];
-      bin.s.push(s);
-      bin.v.push(v);
-      total++;
-    });
-  }
-  if (!total) return null;
-  const low = (list) => list.sort((a, b) => a - b)[Math.floor(list.length * 0.05)];
-  // A hue needs a real presence in the model images to count as good.
-  return bins.map((b) => b.v.length / total >= 0.004 ? { minS: low(b.s) * 0.7, minV: low(b.v) * 0.8 } : null);
-}
-
-function gradePixel(good, h, s, v) {
-  const bin = good[Math.floor(h / 15) % 24];
-  if (bin && s >= bin.minS && v >= bin.minV) return "good";
-  if (v < 0.4 || (h >= 10 && h < 50 && v < 0.55)) return "bad";
-  return "moderate";
-}
-
-const PAINT = { good: [46, 160, 67], moderate: [240, 150, 20], bad: [120, 10, 20] };
 
 // The camera runs only while a screen that uses it is open.
 let stream = null;
@@ -305,22 +252,6 @@ function askToConfirm(message, share) {
   say(message, true);
 }
 
-// Colour comparison with the model images, used when the vision API is not available.
-async function colourCheck(shot, product) {
-  const good = await learnGood(product);
-  if (!good) return null;
-  const canvas = await toCanvas(shot, 300);
-  const share = { good: 0, moderate: 0, bad: 0 };
-  const data = eachPixel(canvas, (h, s, v, i, pixels) => {
-    const grade = gradePixel(good, h, s, v);
-    share[grade]++;
-    pixels.set(PAINT[grade], i);
-  });
-  canvas.getContext("2d").putImageData(data, 0, 0);
-  $("#checked").append(el("figure", {}, canvas, el("figcaption", {}, "Judged")));
-  return share.good + share.moderate + share.bad ? share : null;
-}
-
 // Take a picture and grade it. Returns true only when it is safe to record without asking.
 async function captureAndGrade(product) {
   const fromFile = source() === "image";
@@ -356,46 +287,13 @@ async function captureAndGrade(product) {
   } catch (error) {
     why = error.message;
   }
-  const share = await colourCheck(small, product);
-  if (share) {
-    fillSplit(share);
-    askToConfirm(`Claude vision not used: ${why}. These figures are a colour estimate, so check them and confirm.`, share);
-  } else {
-    askToConfirm(`Claude vision not used: ${why}. There are no model images of ${product} either, so type the three quantities and confirm.`, {});
-  }
+  askToConfirm(`Claude vision not used: ${why}. Look at the picture, type the three quantities and confirm.`, {});
   return false;
 }
 
-async function showModels() {
-  const product = form1().product.value;
-  if (!product) return;
-  $("#model-product").textContent = product;
-  modelNames = (await (await fetch(`/api/models?product=${encodeURIComponent(product)}`)).json()).names;
-  $("#models").replaceChildren(...(modelNames.length ? modelNames.map((name) => el("figure", {},
-    el("img", { src: modelUrl(product, name), alt: `good ${product}` }),
-    button("Remove", async () => {
-      if (await act("/api/model/remove", { product, name }, () => "Model image removed")) showModels();
-    }))) : [el("p", { class: "hint" }, `No pictures of good ${product} yet.`)]));
-}
-
-$("#model-add").onchange = async (event) => {
-  const product = form1().product.value;
-  for (const file of event.target.files) {
-    try {
-      const image = (await toCanvas(file, 400)).toDataURL("image/jpeg", 0.85);
-      if (!(await act("/api/model/add", { product, image }, () => "Model image added"))) break;
-    } catch {
-      notice(`${file.name} could not be read as a picture.`, true);
-    }
-  }
-  event.target.value = "";
-  await showModels();
-};
-
 form1().total.oninput = () => review?.good !== undefined && fillSplit(review);
-form1().product.onchange = async () => {
+form1().product.onchange = () => {
   clearReview();
-  await showModels();
   pollMachine();
 };
 $("#retake").onclick = clearReview;
@@ -495,109 +393,31 @@ function recorded(result, product, date) {
   $("#receive-button").textContent = buttonText();
   const label = $("#label");
   label.hidden = false;
-  label.replaceChildren(el("h2", {}, "Labels"), el("div", { class: "thumbs" }, ...result.batches.map((b) =>
-    el("figure", {},
-      b.grade === "bad" ? el("p", { class: "bad" }, "Rejected, not packed")
-        : el("img", { src: `/api/qr?batch=${encodeURIComponent(b.batch_id)}`, alt: `QR code ${b.batch_id}` }),
-      el("figcaption", {}, `${b.batch_id} · ${date} · ${product} · ${b.grade} · ${b.kg} kg`)))),
+  label.replaceChildren(el("h2", {}, `Labels: ${product}, received ${date}`),
+    el("div", { class: "thumbs" }, ...result.batches.map((b) => {
+      const binned = b.room_id === "GARBAGE";
+      return el("figure", {},
+        binned ? el("p", { class: "bad" }, b.grade === "bad" ? "Bad: to garbage room" : "Expired: to garbage room")
+          : el("img", { src: `/api/qr?batch=${encodeURIComponent(b.batch_id)}`, alt: `QR code ${b.batch_id}` }),
+        el("figcaption", {}, `${b.batch_id} · ${b.grade} · ${b.kg} kg`),
+        binned ? null : el("figcaption", {}, el("strong", {}, `Room ${b.room_id} · use within ${b.days_left} days`)),
+        binned ? null : el("figcaption", {}, `Expiry ${b.expires_on}`));
+    })),
     button("Print labels", () => window.print()));
 }
-
-// Module 2: the tracker sensors and a picture. Either one can mark a package damaged.
-const form2 = () => $("#check-form");
-const checkSource = () => form2().elements.check_source.value;
-let batchList = [];
-let toConfirm = null; // batch waiting for a person's answer
-
-const waitingBatch = () => batchList.find((b) => b.batch_id === form2().batch_id.value.trim() && b.grade !== "bad" && !b.package_status);
-
-function showSensors() {
-  const b = waitingBatch();
-  show("#sensors", b ? [b.batch_id, b.sensor_faults, b.max_shock_g] : null, () => !b ? [] : [
-    el("p", {}, `Tracker: shock ${b.max_shock_g ?? "-"} g · tilt ${b.max_tilt_deg ?? "-"}° · highest ${b.max_temp_c ?? "-"} °C`),
-    el("p", { class: b.sensor_faults.length ? "bad" : "good" },
-      b.sensor_faults.length ? `Sensors say damaged: ${b.sensor_faults.join("; ")}` : "Sensors are within limits.")]);
-}
-
-function resetCheck() {
-  toConfirm = null;
-  form2().photo.value = "";
-  $("#condition").hidden = $("#check-shot").hidden = true;
-  $("#check-result").textContent = "";
-  $("#check-button").textContent = "Check package";
-}
-
-function askCondition(batchId, message) {
-  toConfirm = batchId;
-  $("#condition").hidden = false;
-  $("#check-result").textContent = message;
-  $("#check-result").className = "bad";
-  $("#check-button").textContent = "Confirm verdict";
-}
-
-async function giveVerdict(batchId, photo) {
-  const result = await act("/api/check", { batch_id: batchId, photo }, (r) =>
-    `${batchId}: ${r.verdict.toUpperCase()}${r.reason ? ` (${r.reason})` : ""}${r.room_id ? `, stored in ${r.room_id}` : ""}`);
-  if (!result) return;
-  resetCheck();
-  form2().batch_id.value = form2().image.value = "";
-  showSensors();
-}
-
-onSubmit("#check-form", async (form) => {
-  const batch = waitingBatch();
-  if (!batch) return notice("Choose a batch that is waiting for its check.", true);
-  const id = batch.batch_id;
-  if (batch.sensor_faults.length) return giveVerdict(id, form.photo.value || "not checked");
-  if (toConfirm === id) {
-    return form.photo.value ? giveVerdict(id, form.photo.value) : notice("Choose good or damaged.", true);
-  }
-  const submit = $("#check-button");
-  submit.disabled = true;
-  try {
-    let shot = null;
-    try {
-      shot = checkSource() === "image" ? await toCanvas(form.image.files[0], 1280) : capture();
-    } catch { shot = null; }
-    if (!shot) return askCondition(id, "No picture was taken. Look at the package yourself and say what you see.");
-    const image = (await toCanvas(shot, 1024)).toDataURL("image/jpeg", 0.85);
-    $("#check-shot").src = image;
-    $("#check-shot").hidden = false;
-    $("#check-result").textContent = "Checking the picture…";
-    let answer;
-    try {
-      answer = await post("/api/analyze-package", { image });
-    } catch (error) {
-      return askCondition(id, `Claude vision not used: ${error.message}. Look at the picture and say what you see.`);
-    }
-    if (answer.confidence === "high" && answer.condition !== "unclear") return await giveVerdict(id, answer.condition);
-    askCondition(id, `Claude is not sure (${answer.condition}, ${answer.confidence}). ${answer.notes} Please decide.`);
-  } finally {
-    submit.disabled = false;
-  }
-});
-
-form2().batch_id.oninput = () => { resetCheck(); showSensors(); };
-form2().image.onchange = resetCheck;
-$("#check-source").onchange = () => {
-  resetCheck();
-  document.querySelectorAll("[data-check]").forEach((d) => (d.hidden = d.dataset.check !== checkSource()));
-  stopCamera();
-  if (checkSource() === "camera") startCamera();
-};
 
 // Show what a dispatch would take before it is sent.
 let stockList = [];
 function showPick() {
   const form = $("#dispatch-form");
-  const stock = stockList.filter((b) => b.product === form.product.value && new Date(b.use_by) > new Date());
+  const stock = stockList.filter((b) => b.product === form.product.value);
   const available = Math.round(stock.reduce((sum, b) => sum + b.quantity_kg, 0) * 100) / 100;
   let left = Number(form.kg.value);
   const parts = [];
   for (const b of stock) {
     if (left <= 0) break;
     const take = Math.min(left, b.quantity_kg);
-    parts.push(`${Math.round(take * 100) / 100} kg of ${b.batch_id} (${b.grade}, ${b.room_id}, ${b.days_left} days left)`);
+    parts.push(`${Math.round(take * 100) / 100} kg of ${b.batch_id} (${b.grade}, ${b.room_id}, expiry ${b.expires_on})`);
     left -= take;
   }
   $("#pick").textContent = `${available} kg in date.` +
@@ -611,9 +431,6 @@ onSubmit("#dispatch-form", async (form, data) => {
   if (result) form.kg.value = "";
   showPick();
 });
-
-onSubmit("#assign-form", (form, data) =>
-  act("/api/assign", data, () => `${data.room_id} assigned. Approve its new setpoint on the dashboard.`));
 
 onSubmit("#chat-form", async (form, data) => {
   const messages = $("#messages");
@@ -632,7 +449,7 @@ function openTab(name) {
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   $("#notice").hidden = true;
   stopCamera();
-  if ((name === "receive" && source() === "camera") || (name === "check" && checkSource() === "camera")) startCamera();
+  if (name === "receive" && source() === "camera") startCamera();
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => openTab(b.dataset.tab)));
 

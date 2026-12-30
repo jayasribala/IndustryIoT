@@ -12,8 +12,8 @@
   <nav>
     <button data-tab="dashboard">Dashboard</button>
     <button data-tab="receive">1. Receive</button>
-    <button data-tab="check">2. Package check</button>
-    <button data-tab="storage">3. Storage</button>
+    <button data-tab="rooms-by-quality">2. Rooms</button>
+    <button data-tab="storage">3. Dispatch</button>
     <button data-tab="chat">Chat</button>
   </nav>
   <span id="live">connecting</span>
@@ -22,7 +22,6 @@
 <main>
   <section id="dashboard">
     <div id="alerts"></div>
-    <div id="proposals"></div>
     <div id="rooms" class="grid"></div>
     <p class="hint">Sensor values are simulated. "Fail cooling" makes a room warm up so you can see an alert.</p>
   </section>
@@ -32,7 +31,8 @@
       <h2>1. Delivery details</h2>
       <label>Received date <input name="received_on" type="date" required></label>
       <label>Product <select name="product" class="products"></select></label>
-      <label>Total quantity in kg <input name="total" type="number" min="0.1" max="100000" step="0.1" required></label>
+      <label>Total quantity in kg <input name="total" type="number" min="0.1" max="10000" step="0.1" required></label>
+      <p class="hint">Good stays 8 days, moderate 3 days. Packs hold up to 50 kg and get a room at once. Bad goes to the garbage room.</p>
       <fieldset id="source">
         <legend>Where the quality comes from</legend>
         <label class="inline"><input type="radio" name="source" value="camera" checked> Live camera</label>
@@ -62,53 +62,32 @@
       <button id="receive-button">Capture and grade</button>
       <button id="retake" type="button" hidden>Take again</button>
     </form>
-    <div class="card">
-      <h2>2. Model images: good <span id="model-product"></span></h2>
-      <div id="models" class="thumbs"></div>
-      <label>Add pictures of good produce <input id="model-add" type="file" accept="image/*" multiple></label>
-    </div>
     <div id="compare" class="card wide" hidden>
-      <h2>3. What the camera saw</h2>
-      <p class="hint">Green = like the model images, orange = moderate, dark red = bad.</p>
+      <h2>Picture taken</h2>
       <div id="checked" class="thumbs big-thumbs"></div>
     </div>
     <div id="label" class="card wide" hidden></div>
     <div class="card wide"><h2>Received by date</h2><div id="received"></div></div>
   </section>
 
-  <section id="check">
-    <form id="check-form" class="card">
-      <h2>Package check on arrival</h2>
-      <label>Batch (scan the QR or choose) <input name="batch_id" list="waiting" required autocomplete="off"></label>
-      <datalist id="waiting"></datalist>
-      <div id="sensors"></div>
-      <fieldset id="check-source">
-        <legend>Picture of the package</legend>
-        <label class="inline"><input type="radio" name="check_source" value="camera" checked> Live camera</label>
-        <label class="inline"><input type="radio" name="check_source" value="image"> Choose an image</label>
-      </fieldset>
-      <div data-check="camera">
-        <video autoplay muted playsinline></video>
-        <p class="camera-status hint" role="status"></p>
-      </div>
-      <div data-check="image" hidden>
-        <label>Image of the package <input name="image" type="file" accept="image/*"></label>
-      </div>
-      <img id="check-shot" alt="picture that was checked" hidden>
-      <p id="check-result" role="status"></p>
-      <label id="condition" hidden>What does the package look like? <select name="photo"><option value="">choose</option><option>good</option><option>damaged</option></select></label>
-      <button id="check-button">Check package</button>
-    </form>
-    <div class="card"><h2>Waiting for check</h2><div id="waiting-list"></div></div>
-    <div class="card"><h2>Damaged</h2><div id="damaged-list"></div></div>
+  <section id="rooms-by-quality">
+    <div class="card wide">
+      <h2 class="good">Good quality rooms</h2>
+      <p class="hint">Good packs stay 8 days. Those not dispatched in 5 days move to a moderate room.</p>
+      <div id="good-rooms" class="grid"></div>
+    </div>
+    <div class="card wide">
+      <h2 class="moderate">Moderate quality rooms</h2>
+      <p class="hint">Moderate packs expire after 3 days and are dispatched first.</p>
+      <div id="moderate-rooms" class="grid"></div>
+    </div>
+    <div class="card wide">
+      <h2 class="bad-grade">Garbage room: bad and expired</h2>
+      <div id="garbage-room"></div>
+    </div>
   </section>
 
   <section id="storage">
-    <div class="card wide"><h2>Rooms and stock</h2>
-      <p class="hint">Batches that pass the package check are stored by themselves. The soonest use-by is listed first.</p>
-      <div id="stock" class="grid"></div>
-    </div>
-    <div class="card"><h2>Passed, waiting for a room</h2><div id="to-store"></div></div>
     <form id="dispatch-form" class="card">
       <h2>Dispatch</h2>
       <label>Product <select name="product" class="products"></select></label>
@@ -119,13 +98,7 @@
       <p id="pick" class="hint" role="status"></p>
       <button>Dispatch</button>
     </form>
-    <form id="assign-form" class="card">
-      <h2>Change an empty room's product</h2>
-      <label>Room <select name="room_id" class="room-ids"></select></label>
-      <label>Product <select name="product" class="products"></select></label>
-      <button>Assign</button>
-    </form>
-    <div class="card wide"><h2>All batches</h2><div id="batches"></div></div>
+    <div class="card wide"><h2>All packs</h2><div id="batches"></div></div>
   </section>
 
   <section id="chat">

@@ -1,137 +1,98 @@
-import random
 import unittest
+from datetime import date, timedelta
 
 from factorymind import chat, db, operations as ops, qr, seed, simulator
-
-
-class Fixed(random.Random):
-    """A tracker log with no knock."""
-
-    def random(self):
-        return 0.9
 
 
 class ModulesTest(unittest.TestCase):
     def setUp(self):
         self.conn = db.connect(":memory:")
-        seed.seed(self.conn)
+        seed.seed(self.conn, samples=False)
 
     def tearDown(self):
         self.conn.close()
 
-    def receive(self, product="tomato", grade="good"):
-        return ops.receive(self.conn, product, 100, grade, rng=Fixed())
+    def receive(self, product="tomato", grade="good", kg=50):
+        return ops.receive(self.conn, product, kg, grade)
 
-    def test_full_journey(self):
-        batch = self.receive("potato")
-        self.assertEqual(ops.check_package(self.conn, batch, "good")["verdict"], "good")
-        self.assertEqual(ops.store(self.conn, batch), "R5")
-        sent = ops.dispatch(self.conn, "potato", "Dubai", "TN-01", 48, 100)
-        self.assertEqual(sent, [{"batch_id": batch, "kg": 100}])
-        self.assertIn("Dubai", chat.answer(self.conn, f"delivery of {batch}"))
+    def lot(self, product="tomato", days_ago=0, **kg):
+        day = (date.today() - timedelta(days=days_ago)).isoformat()
+        return ops.receive_lot(self.conn, product, day, kg)
 
-    def test_unchecked_and_bad_batches_are_not_stored(self):
-        for batch in (self.receive(), self.receive(grade="bad")):
-            with self.assertRaises(ValueError):
-                ops.store(self.conn, batch)
+    def row(self, batch):
+        return self.conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch,)).fetchone()
 
-    def test_damaged_then_repacked(self):
+    def test_packs_of_50_with_rooms_and_expiry(self):
+        made = self.lot("tomato", good=120, moderate=50, bad=7)
+        self.assertEqual([m["kg"] for m in made], [50, 50, 20, 50, 7])
+        self.assertEqual([m["room_id"] for m in made], ["G4"] * 3 + ["M2", "GARBAGE"])
+        self.assertEqual([m["days_left"] for m in made], [8, 8, 8, 3, None])
+        self.assertEqual(self.lot("mango", good=10)[0]["room_id"], "G4")  # shares with tomato
+        with self.assertRaises(ValueError):
+            self.receive(kg=51)
+
+    def test_rooms_suit_their_products(self):
+        counts = dict(self.conn.execute("SELECT kind, COUNT(*) FROM rooms GROUP BY kind"))
+        self.assertEqual(counts, {"good": 5, "moderate": 3, "garbage": 1})
+        self.assertEqual(self.conn.execute(
+            "SELECT * FROM allocation a JOIN rooms r USING (room_id) JOIN products p ON p.name = a.product"
+            " WHERE r.setpoint_c NOT BETWEEN p.temp_min_c AND p.temp_max_c").fetchall(), [])
+
+    def test_good_moves_to_moderate_after_5_days_then_expires(self):
         batch = self.receive()
-        self.assertEqual(ops.check_package(self.conn, batch, "damaged")["verdict"], "damaged")
+        start = date.today()
+        ops.age_stock(self.conn, start + timedelta(days=4))
+        self.assertEqual(self.row(batch)["grade"], "good")
+        ops.age_stock(self.conn, start + timedelta(days=5))
+        self.assertEqual((self.row(batch)["grade"], self.row(batch)["room_id"]), ("moderate", "M2"))
+        self.assertIn("now moderate", ops.notices(self.conn)[0])
+        ops.age_stock(self.conn, start + timedelta(days=8))
+        self.assertEqual(self.row(batch)["room_id"], "GARBAGE")
+        self.assertIn("expired", ops.notices(self.conn)[0])
+        self.assertEqual(ops.empty_garbage(self.conn), 1)
+        self.assertEqual(ops.notices(self.conn), [])
+
+    def test_moderate_expires_after_3_days(self):
+        batch = self.receive(grade="moderate")
+        ops.age_stock(self.conn, date.today() + timedelta(days=2))
+        self.assertEqual(self.row(batch)["room_id"], "M2")
+        ops.age_stock(self.conn, date.today() + timedelta(days=3))
+        self.assertEqual(self.row(batch)["discard_reason"], "expired")
+
+    def test_moderate_is_dispatched_first_and_packs_split(self):
+        good, moderate = self.receive(), self.receive(grade="moderate")
+        sent = ops.dispatch(self.conn, "tomato", "Dubai", "TN-01", 48, 70)
+        self.assertEqual([s["kg"] for s in sent], [50, 20])
+        self.assertEqual(sent[0]["batch_id"], moderate)
+        self.assertEqual(self.row(good)["quantity_kg"], 30)
+        self.assertIn("Dubai", chat.answer(self.conn, f"delivery of {moderate}"))
         with self.assertRaises(ValueError):
-            ops.store(self.conn, batch)
-        ops.resolve_damaged(self.conn, batch, "repack")
-        self.assertEqual(ops.check_package(self.conn, batch, "good")["verdict"], "good")
-        self.assertEqual(ops.snapshot(self.conn)["alerts"], [])
-
-    def test_hard_shock_is_damaged(self):
-        batch = self.receive()
-        self.conn.execute("UPDATE tracker SET max_shock_g = 3.5 WHERE batch_id = ?", (batch,))
-        self.assertEqual(ops.check_package(self.conn, batch, "good")["verdict"], "damaged")
-
-    def test_sensors_alone_can_fail_but_never_pass(self):
-        batch = self.receive("spinach")
-        with self.assertRaises(ValueError):
-            ops.check_package(self.conn, batch, "not checked")
-        self.conn.execute("UPDATE tracker SET max_temp_c = 15 WHERE batch_id = ?", (batch,))
-        result = ops.check_package(self.conn, batch, "not checked")
-        self.assertEqual(result["verdict"], "damaged")
-        self.assertIn("temperature", result["reason"])
-        ops.resolve_damaged(self.conn, batch, "repack")
-        self.assertEqual(ops.check_package(self.conn, batch, "good")["verdict"], "good")
-
-    def test_dispatch_takes_soonest_use_by_and_splits(self):
-        sent = ops.dispatch(self.conn, "tomato", "Dubai", "TN-01", 48, 600)
-        self.assertEqual([s["kg"] for s in sent], [500, 100])
-        self.assertEqual(sum(b["quantity_kg"] for b in db.fifo_stock(self.conn, "tomato")), 220)
-        with self.assertRaises(ValueError):
-            ops.dispatch(self.conn, "tomato", "Dubai", "TN-01", 48, 221)
-
-    def test_expired_stock_is_not_sent(self):
-        self.conn.execute("UPDATE batches SET received_at = '2020-01-01T00:00:00+00:00'")
-        with self.assertRaises(ValueError):
-            ops.dispatch(self.conn, "banana", "Dubai", "TN-01", 48, 1)
-
-    def test_waits_for_approval_before_storing(self):
-        ops.assign_room(self.conn, "R5", "carrot")
-        batch = self.receive("carrot")
-        ops.check_package(self.conn, batch, "good")
-        ops.auto_store(self.conn)
-        room = lambda: self.conn.execute(
-            "SELECT room_id FROM batches WHERE batch_id = ?", (batch,)).fetchone()[0]
-        self.assertIsNone(room())
-        ops.decide_proposal(self.conn, ops.snapshot(self.conn)["proposals"][0]["id"], True)
-        ops.auto_store(self.conn)
-        self.assertEqual(room(), "R5")
-
-    def test_setpoint_waits_for_approval(self):
-        setpoint = lambda: self.conn.execute(
-            "SELECT setpoint_c FROM rooms WHERE room_id = 'R5'").fetchone()[0]
-        before = setpoint()
-        ops.assign_room(self.conn, "R5", "carrot")
-        self.assertEqual(setpoint(), before)
-        ops.decide_proposal(self.conn, ops.snapshot(self.conn)["proposals"][0]["id"], True)
-        self.assertEqual(setpoint(), 1)
-
-    def test_room_with_stock_cannot_change(self):
-        with self.assertRaises(ValueError):
-            ops.assign_room(self.conn, "R1", "onion")
+            ops.dispatch(self.conn, "tomato", "Dubai", "TN-01", 48, 31)
 
     def test_warm_room_raises_one_alert(self):
-        simulator.backfill(self.conn, hours=4, fault="R1", seed=1)
+        simulator.backfill(self.conn, hours=4, fault="G4", seed=1)
         ops.check_alerts(self.conn)
         ops.check_alerts(self.conn)
         found = [a for a in ops.snapshot(self.conn)["alerts"]
-                 if a["subject"] == "R1" and a["kind"] == "temperature"]
+                 if a["subject"] == "G4" and a["kind"] == "temperature"]
         self.assertEqual(len(found), 1)
 
-    def test_lot_is_split_by_grade(self):
-        made = ops.receive_lot(self.conn, "tomato", "2026-01-15",
-                               {"good": 70, "moderate": 20, "bad": 10}, rng=Fixed())
-        self.assertEqual([m["grade"] for m in made], ["good", "moderate", "bad"])
-        self.assertTrue(made[0]["batch_id"].startswith("FM-20260115-"))
-        ops.check_package(self.conn, made[1]["batch_id"], "good")
-        self.assertEqual(ops.store(self.conn, made[1]["batch_id"]), "R1")
-        with self.assertRaises(ValueError):
-            ops.check_package(self.conn, made[2]["batch_id"], "good")
-
-    def test_old_database_gains_the_moderate_grade(self):
+    def test_older_database_is_not_touched(self):
         import tempfile, pathlib
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "old.db"
             old = db.sqlite3.connect(path)
-            old.executescript(db.SCHEMA.replace("'good', 'moderate', 'bad'", "'good', 'bad'"))
+            old.execute("CREATE TABLE rooms (room_id TEXT, product TEXT)")
             old.close()
-            conn = db.connect(path)
-            seed.seed(conn)
-            ops.receive(conn, "tomato", 5, "moderate", rng=Fixed())
-            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
-            conn.close()
+            with self.assertRaises(SystemExit):
+                db.connect(path)
 
     def test_chat(self):
-        self.assertIn("820 kg in room R1", chat.answer(self.conn, "Where are the tomatoes?"))
-        self.assertIn("banana", chat.answer(self.conn, "tell me about room 2"))
-        self.assertEqual(chat.answer(self.conn, "room R99"), "Not found.")
+        self.lot("tomato", good=120, bad=5)
+        self.assertIn("120 kg good in room G4", chat.answer(self.conn, "Where are the tomatoes?"))
+        self.assertIn("banana", chat.answer(self.conn, "tell me about room G5"))
+        self.assertIn("tomato: 5 kg", chat.answer(self.conn, "what is in the garbage"))
+        self.assertEqual(chat.answer(self.conn, "room G9"), "Not found.")
         self.assertIn("No mango found", chat.answer(self.conn, "do we have mango"))
         self.assertTrue(chat.answer(self.conn, "hello").startswith("Not found."))
 

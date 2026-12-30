@@ -15,7 +15,8 @@ class SorterTest(unittest.TestCase):
         result = sorter.submit(self.conn, {"product": "onion", "good": 410, "moderate": 60, "bad": 30})
         order = {"product": "onion", "received_on": "2026-01-15", "sorter_id": result["id"]}
         made = sorter.record(self.conn, order)
-        self.assertEqual([m["kg"] for m in made], [410, 60, 30])
+        self.assertEqual(sum(m["kg"] for m in made), 500)
+        self.assertLessEqual(max(m["kg"] for m in made if m["grade"] != "bad"), 50)
         with self.assertRaises(ValueError):
             sorter.record(self.conn, order)
 

@@ -57,7 +57,8 @@ def save_reading(conn, room_id: str, ts: datetime, reading: dict) -> None:
 
 
 def make_simulators(conn, fault: str = None, seed: int = None) -> list:
-    rooms = conn.execute("SELECT * FROM rooms ORDER BY room_id").fetchall()
+    rooms = conn.execute(
+        "SELECT * FROM rooms WHERE kind <> 'garbage' ORDER BY room_id").fetchall()
     if not rooms:
         raise SystemExit("No rooms yet. Run: python -m factorymind.seed")
     if fault and fault not in [r["room_id"] for r in rooms]:

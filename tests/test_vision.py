@@ -42,10 +42,6 @@ class VisionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vision.analyze(self.conn, [PHOTO], client)
 
-    def test_package_condition(self):
-        client = FakeClient(condition="damaged")
-        self.assertEqual(vision.analyze_package(PHOTO, client)["condition"], "damaged")
-
     def test_only_pictures_are_sent(self):
         for images in ([], ["data:text/plain;base64,aGk="], [PHOTO] * 5):
             with self.assertRaises(ValueError):

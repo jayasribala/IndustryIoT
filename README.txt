@@ -24,27 +24,33 @@ HOW TO RUN
 4. Open http://localhost:8000 in your browser.
 5. To stop, press Ctrl+C in the terminal.
 
-The database (factorymind.db) with sample data is created on the first run.
+The app starts with an empty database (factorymind.db). To try it with sample
+data first, run: python -m factorymind.seed
 
 
 HOW TO USE
 ----------
-1. Receive        Enter date, product and total kg. Choose where the quality
-                  comes from: live camera, an image, or sorting machine
-                  sensors ("Simulate a sorting run"). Good, moderate and bad
-                  kg are recorded and QR labels are shown.
-2. Package check  Select a batch. Tracker sensors are checked, then a camera
-                  picture or image. Either can mark the package damaged.
-3. Storage        Passed batches are stored automatically. Dispatch by kg;
-                  the soonest use-by goes first.
-Dashboard         Room temperature, humidity, energy, alerts and setpoint
-                  approvals. "Fail cooling" shows an alert.
-Chat              Ask: "where is tomato?", "room R1", "deliveries".
+1. Receive        Enter date, product and total kg, then take the figures from
+                  the camera, an image or the sorting machine. Good and moderate
+                  are packed in up to 50 kg, given a room and a QR label.
+                  Bad goes to the garbage room.
+2. Rooms          Packs listed by quality: good rooms, moderate rooms and the
+                  garbage room.
+3. Dispatch       Send out by kg; moderate goes first. All packs are listed.
+Dashboard         Room temperature, energy and notifications.
+Chat              Ask: "where is tomato?", "room G4", "garbage", "deliveries".
+
+RULES
+-----
+Good expires in 8 days, moderate in 3 days.
+Good not dispatched in 5 days becomes moderate and moves room.
+Expired packs go to the garbage room with a notification.
+5 good rooms, 3 moderate rooms, 1 garbage room.
 
 
 OPTIONAL: AUTOMATIC GRADING WITH CLAUDE VISION
 ----------------------------------------------
-Without this the app uses a colour estimate, or you judge the picture.
+Without this you look at the picture and type the figures.
 
 1. python -m pip install anthropic
 2. Set up access: "ant auth login", or set the ANTHROPIC_API_KEY variable.
