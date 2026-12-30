@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FactoryMind</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>FactoryMind</h1>
+  <nav>
+    <button data-tab="dashboard">Dashboard</button>
+    <button data-tab="receive">1. Receive</button>
+    <button data-tab="check">2. Package check</button>
+    <button data-tab="storage">3. Storage</button>
+    <button data-tab="chat">Chat</button>
+  </nav>
+  <span id="live">connecting</span>
+</header>
+<p id="notice" role="status" hidden></p>
+<main>
+  <section id="dashboard">
+    <div id="alerts"></div>
+    <div id="proposals"></div>
+    <div id="rooms" class="grid"></div>
+    <p class="hint">Sensor values are simulated. "Fail cooling" makes a room warm up so you can see an alert.</p>
+  </section>
+
+  <section id="receive">
+    <form id="receive-form" class="card">
+      <h2>1. Delivery details</h2>
+      <label>Received date <input name="received_on" type="date" required></label>
+      <label>Product <select name="product" class="products"></select></label>
+      <label>Total quantity in kg <input name="total" type="number" min="0.1" max="100000" step="0.1" required></label>
+      <fieldset id="source">
+        <legend>Where the quality comes from</legend>
+        <label class="inline"><input type="radio" name="source" value="camera" checked> Live camera</label>
+        <label class="inline"><input type="radio" name="source" value="image"> Choose an image</label>
+        <label class="inline"><input type="radio" name="source" value="machine"> Sorting machine sensors</label>
+      </fieldset>
+      <div data-source="camera">
+        <video id="camera" autoplay muted playsinline></video>
+        <p class="camera-status hint" role="status"></p>
+        <p class="hint">Put the produce on a plain white surface under the camera, then press the button.</p>
+      </div>
+      <div data-source="image" hidden>
+        <label>Image of this delivery <input name="image" type="file" accept="image/*"></label>
+      </div>
+      <div data-source="machine" hidden>
+        <p id="machine-status" role="status"></p>
+        <button id="simulate" type="button">Simulate a sorting run</button>
+        <p class="hint">No machine is connected yet. The button makes up a result so this can be tried.</p>
+      </div>
+      <p id="vision" role="status"></p>
+      <div class="three">
+        <label class="good">Good kg <input name="good" type="number" min="0" step="0.1" value="0"></label>
+        <label class="moderate">Moderate kg <input name="moderate" type="number" min="0" step="0.1" value="0"></label>
+        <label class="bad-grade">Bad kg <input name="bad" type="number" min="0" step="0.1" value="0"></label>
+      </div>
+      <div id="split"></div>
+      <button id="receive-button">Capture and grade</button>
+      <button id="retake" type="button" hidden>Take again</button>
+    </form>
+    <div class="card">
+      <h2>2. Model images: good <span id="model-product"></span></h2>
+      <div id="models" class="thumbs"></div>
+      <label>Add pictures of good produce <input id="model-add" type="file" accept="image/*" multiple></label>
+    </div>
+    <div id="compare" class="card wide" hidden>
+      <h2>3. What the camera saw</h2>
+      <p class="hint">Green = like the model images, orange = moderate, dark red = bad.</p>
+      <div id="checked" class="thumbs big-thumbs"></div>
+    </div>
+    <div id="label" class="card wide" hidden></div>
+    <div class="card wide"><h2>Received by date</h2><div id="received"></div></div>
+  </section>
+
+  <section id="check">
+    <form id="check-form" class="card">
+      <h2>Package check on arrival</h2>
+      <label>Batch (scan the QR or choose) <input name="batch_id" list="waiting" required autocomplete="off"></label>
+      <datalist id="waiting"></datalist>
+      <div id="sensors"></div>
+      <fieldset id="check-source">
+        <legend>Picture of the package</legend>
+        <label class="inline"><input type="radio" name="check_source" value="camera" checked> Live camera</label>
+        <label class="inline"><input type="radio" name="check_source" value="image"> Choose an image</label>
+      </fieldset>
+      <div data-check="camera">
+        <video autoplay muted playsinline></video>
+        <p class="camera-status hint" role="status"></p>
+      </div>
+      <div data-check="image" hidden>
+        <label>Image of the package <input name="image" type="file" accept="image/*"></label>
+      </div>
+      <img id="check-shot" alt="picture that was checked" hidden>
+      <p id="check-result" role="status"></p>
+      <label id="condition" hidden>What does the package look like? <select name="photo"><option value="">choose</option><option>good</option><option>damaged</option></select></label>
+      <button id="check-button">Check package</button>
+    </form>
+    <div class="card"><h2>Waiting for check</h2><div id="waiting-list"></div></div>
+    <div class="card"><h2>Damaged</h2><div id="damaged-list"></div></div>
+  </section>
+
+  <section id="storage">
+    <div class="card wide"><h2>Rooms and stock</h2>
+      <p class="hint">Batches that pass the package check are stored by themselves. The soonest use-by is listed first.</p>
+      <div id="stock" class="grid"></div>
+    </div>
+    <div class="card"><h2>Passed, waiting for a room</h2><div id="to-store"></div></div>
+    <form id="dispatch-form" class="card">
+      <h2>Dispatch</h2>
+      <label>Product <select name="product" class="products"></select></label>
+      <label>Quantity in kg <input name="kg" type="number" min="0.1" step="0.1" required></label>
+      <label>Destination <input name="destination" required maxlength="80"></label>
+      <label>Vehicle <input name="vehicle" required maxlength="40"></label>
+      <label>Travel hours <input name="hours" type="number" min="1" max="2000" value="24" required></label>
+      <p id="pick" class="hint" role="status"></p>
+      <button>Dispatch</button>
+    </form>
+    <form id="assign-form" class="card">
+      <h2>Change an empty room's product</h2>
+      <label>Room <select name="room_id" class="room-ids"></select></label>
+      <label>Product <select name="product" class="products"></select></label>
+      <button>Assign</button>
+    </form>
+    <div class="card wide"><h2>All batches</h2><div id="batches"></div></div>
+  </section>
+
+  <section id="chat">
+    <div class="card wide">
+      <h2>Ask FactoryMind</h2>
+      <div id="messages" aria-live="polite"></div>
+      <form id="chat-form">
+        <input name="question" placeholder="where is tomato?" required maxlength="300" autocomplete="off">
+        <button>Ask</button>
+      </form>
+    </div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
