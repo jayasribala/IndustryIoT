@@ -1,4 +1,4 @@
-"""Receiving, rooms, expiry, dispatch and alerts."""
+"""Receiving, rooms, expiry, dispatch orders and alerts."""
 
 from datetime import date, datetime, timedelta, timezone
 
@@ -8,6 +8,14 @@ GRADES = ("good", "moderate", "bad")
 TEMP_MARGIN_C = 1.0
 RH_MARGIN = 5.0
 MAX_DELIVERY_KG = 10000
+DISTRICTS = (  # dispatch is within Tamil Nadu only
+    "Ariyalur", "Chengalpattu", "Chennai", "Coimbatore", "Cuddalore", "Dharmapuri", "Dindigul",
+    "Erode", "Kallakurichi", "Kancheepuram", "Kanniyakumari", "Karur", "Krishnagiri", "Madurai",
+    "Mayiladuthurai", "Nagapattinam", "Namakkal", "Nilgiris", "Perambalur", "Pudukkottai",
+    "Ramanathapuram", "Ranipet", "Salem", "Sivaganga", "Tenkasi", "Thanjavur", "Theni",
+    "Thoothukudi", "Tiruchirappalli", "Tirunelveli", "Tirupathur", "Tiruppur", "Tiruvallur",
+    "Tiruvannamalai", "Tiruvarur", "Vellore", "Viluppuram", "Virudhunagar",
+)
 
 
 def _batch(conn, batch_id):
@@ -39,22 +47,58 @@ def clear_alert(conn, subject, kind):
         )
 
 
-# Module 1: receive, separate, pack, allot a room
+# Module 1: receive, separate, pack
 
 def receive(conn, product, quantity_kg, grade, received_at=None):
-    """Record one pack (or one lot of bad produce) and allot its room."""
+    """Record one pack, which waits for a room, or one lot of bad produce."""
     if not conn.execute("SELECT 1 FROM products WHERE name = ?", (product,)).fetchone():
         raise ValueError(f"product {product!r} not found")
     if grade not in GRADES:
         raise ValueError("grade must be good, moderate or bad")
     if not 0 < quantity_kg <= (MAX_DELIVERY_KG if grade == "bad" else db.PACK_KG):
         raise ValueError(f"a pack holds up to {db.PACK_KG} kg")
-    room_id = db.room_for(conn, product, grade)
     batch_id = db.add_batch(conn, product, quantity_kg, grade, received_at)
-    with conn:
-        conn.execute("UPDATE batches SET room_id = ?, discard_reason = ? WHERE batch_id = ?",
-                     (room_id, "bad quality" if grade == "bad" else None, batch_id))
+    if grade == "bad":
+        with conn:
+            conn.execute("UPDATE batches SET room_id = ?, discard_reason = 'bad quality'"
+                         " WHERE batch_id = ?", (db.GARBAGE, batch_id))
     return batch_id
+
+
+# Module 2: rooms are chosen, and their temperatures set, by hand
+
+TEMP_LIMITS_C = (-2.0, 25.0)  # no room can be set outside these
+
+
+def allot(conn, batch_id, room_id):
+    """Put a waiting pack in a room, or move a stored pack to another one."""
+    age_stock(conn)
+    b = _batch(conn, batch_id)
+    if b["dispatched_at"] or b["room_id"] == db.GARBAGE:
+        raise ValueError(f"batch {batch_id} is no longer in storage")
+    room = conn.execute("SELECT kind FROM rooms WHERE room_id = ?", (room_id,)).fetchone()
+    if room is None or room["kind"] != b["grade"]:
+        raise ValueError(f"choose a {b['grade']} quality room")
+    with conn:
+        conn.execute("UPDATE batches SET room_id = ? WHERE batch_id = ?", (room_id, batch_id))
+    return room_id
+
+
+def set_temperature(conn, room_id, temp_c):
+    """Change a room's set temperature. Its safe range, used for alerts, moves with it."""
+    room = conn.execute("SELECT * FROM rooms WHERE room_id = ? AND kind <> 'garbage'",
+                        (room_id,)).fetchone()
+    if room is None:
+        raise ValueError(f"room {room_id} not found")
+    low, high = TEMP_LIMITS_C
+    if not low <= temp_c <= high:
+        raise ValueError(f"temperature must be between {low:g} and {high:g} C")
+    half = (room["temp_max_c"] - room["temp_min_c"]) / 2
+    with conn:
+        conn.execute("UPDATE rooms SET setpoint_c = ?, temp_min_c = ?, temp_max_c = ?"
+                     " WHERE room_id = ?", (temp_c, temp_c - half, temp_c + half, room_id))
+    clear_alert(conn, room_id, "temperature")  # it was judged against the old range
+    return temp_c
 
 
 def packs(kg):
@@ -97,8 +141,8 @@ def age_stock(conn, today=None):
     """Expired packs go to the garbage room; good packs held 5 days become moderate."""
     today = today or date.today()
     held = conn.execute(
-        "SELECT * FROM batches WHERE dispatched_at IS NULL AND room_id IS NOT NULL"
-        " AND room_id <> ?", (db.GARBAGE,)).fetchall()
+        "SELECT * FROM batches WHERE dispatched_at IS NULL AND grade <> 'bad'"
+        " AND (room_id IS NULL OR room_id <> ?)", (db.GARBAGE,)).fetchall()
     for b in held:
         age = (today - date.fromisoformat(b["received_at"][:10])).days
         with conn:
@@ -106,10 +150,12 @@ def age_stock(conn, today=None):
                 conn.execute("UPDATE batches SET room_id = ?, discard_reason = 'expired'"
                              " WHERE batch_id = ?", (db.GARBAGE, b["batch_id"]))
             elif b["grade"] == "good" and age >= db.GOOD_DAYS:
+                # A pack still waiting for a room changes grade but gets no room.
+                room_id = b["room_id"] and db.room_for(conn, b["product"], "moderate")
                 conn.execute(
                     "UPDATE batches SET grade = 'moderate', room_id = ?, moved_on = ?"
                     " WHERE batch_id = ?",
-                    (db.room_for(conn, b["product"], "moderate"), today.isoformat(), b["batch_id"]))
+                    (room_id, room_id and today.isoformat(), b["batch_id"]))
 
 
 def empty_garbage(conn):
@@ -160,6 +206,30 @@ def dispatch(conn, product, destination, vehicle, hours, kg):
     return sent
 
 
+def dispatch_order(conn, lines, district, place, vehicle, hours):
+    """Fill an order for one or more products. All of it is sent, or none of it."""
+    if district not in DISTRICTS:
+        raise ValueError("choose a district in Tamil Nadu")
+    wanted = {}
+    for line in lines:
+        kg = float(line["kg"])
+        if not 0 < kg <= 1000000:
+            raise ValueError("enter how many kg to send")
+        wanted[line["product"]] = round(wanted.get(line["product"], 0) + kg, 2)
+    if not wanted:
+        raise ValueError("the order is empty")
+    age_stock(conn)
+    for product, kg in wanted.items():
+        available = round(sum(b["quantity_kg"] for b in db.stock(conn, product)), 2)
+        if kg > available:
+            raise ValueError(f"only {available:g} kg of {product} is in date and in storage")
+    place = place.strip()[:40]
+    destination = ", ".join(filter(None, (place, district, "Tamil Nadu")))
+    return [{"product": product, **sent}
+            for product, kg in wanted.items()
+            for sent in dispatch(conn, product, destination, vehicle, hours, kg)]
+
+
 # Alerts
 
 def check_alerts(conn):
@@ -187,6 +257,17 @@ def check_alerts(conn):
 def notices(conn):
     """What to tell the operator about packs that expired or became moderate."""
     found = []
+    waiting = conn.execute("SELECT COUNT(*) FROM batches WHERE room_id IS NULL"
+                           " AND dispatched_at IS NULL").fetchone()[0]
+    if waiting:
+        found.append(f"{waiting} pack(s) waiting for a room. See 2. Rooms.")
+    for r in conn.execute(
+        "SELECT DISTINCT b.product, r.room_id, r.setpoint_c FROM batches b"
+        " JOIN rooms r USING (room_id) JOIN products p ON p.name = b.product"
+        " WHERE b.dispatched_at IS NULL AND r.kind <> 'garbage'"
+        " AND r.setpoint_c NOT BETWEEN p.temp_min_c AND p.temp_max_c"):
+        found.append(f"{r['product']} is in {r['room_id']} at {r['setpoint_c']:g} C,"
+                     " which does not suit it.")
     for r in conn.execute(
         "SELECT product, COUNT(*) AS n, SUM(quantity_kg) AS kg FROM batches WHERE room_id = ?"
         " AND discard_reason = 'expired' AND disposed_at IS NULL GROUP BY product", (db.GARBAGE,)):
@@ -234,6 +315,8 @@ def snapshot(conn):
         "products": rows("SELECT * FROM products ORDER BY name"),
         "rooms": rooms,
         "batches": batches,
+        "allocation": rows("SELECT * FROM allocation"),
+        "districts": list(DISTRICTS),
         "notices": notices(conn),
         "alerts": rows("SELECT * FROM alerts WHERE cleared_at IS NULL ORDER BY id DESC"),
     }

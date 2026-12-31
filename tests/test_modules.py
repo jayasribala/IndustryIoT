@@ -13,23 +13,70 @@ class ModulesTest(unittest.TestCase):
         self.conn.close()
 
     def receive(self, product="tomato", grade="good", kg=50):
-        return ops.receive(self.conn, product, kg, grade)
+        batch = ops.receive(self.conn, product, kg, grade)
+        ops.allot(self.conn, batch, db.room_for(self.conn, product, grade))
+        return batch
 
     def lot(self, product="tomato", days_ago=0, **kg):
         day = (date.today() - timedelta(days=days_ago)).isoformat()
         return ops.receive_lot(self.conn, product, day, kg)
 
+    def stored(self, product="tomato", **kg):
+        for pack in self.lot(product, **kg):
+            if pack["room_id"] is None:
+                ops.allot(self.conn, pack["batch_id"], db.room_for(self.conn, product, pack["grade"]))
+
     def row(self, batch):
         return self.conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch,)).fetchone()
 
-    def test_packs_of_50_with_rooms_and_expiry(self):
+    def test_packs_of_50_wait_for_a_room(self):
         made = self.lot("tomato", good=120, moderate=50, bad=7)
         self.assertEqual([m["kg"] for m in made], [50, 50, 20, 50, 7])
-        self.assertEqual([m["room_id"] for m in made], ["G4"] * 3 + ["M2", "GARBAGE"])
+        self.assertEqual([m["room_id"] for m in made], [None] * 4 + ["GARBAGE"])
         self.assertEqual([m["days_left"] for m in made], [8, 8, 8, 3, None])
-        self.assertEqual(self.lot("mango", good=10)[0]["room_id"], "G4")  # shares with tomato
         with self.assertRaises(ValueError):
             self.receive(kg=51)
+
+    def test_manual_room_and_move(self):
+        batch = self.lot("tomato", good=40)[0]["batch_id"]
+        self.assertEqual(db.stock(self.conn, "tomato"), [])  # not for dispatch until allotted
+        for room in ("M2", "GARBAGE", "G9", None):
+            with self.assertRaises(ValueError):
+                ops.allot(self.conn, batch, room)
+        ops.allot(self.conn, batch, "G5")  # any good room can be chosen by hand
+        ops.allot(self.conn, batch, "G4")  # and changed later
+        self.assertEqual(self.row(batch)["room_id"], "G4")
+
+    def test_room_temperature_can_be_changed(self):
+        self.stored("tomato", good=10)
+        ops.set_temperature(self.conn, "G4", 5)
+        room = self.conn.execute("SELECT * FROM rooms WHERE room_id = 'G4'").fetchone()
+        self.assertEqual((room["setpoint_c"], room["temp_min_c"], room["temp_max_c"]), (5, 3.5, 6.5))
+        self.assertIn("tomato is in G4 at 5 C, which does not suit it.", ops.notices(self.conn))
+        for room_id, temp in (("G4", 40), ("G4", float("nan")), ("GARBAGE", 5)):
+            with self.assertRaises(ValueError):
+                ops.set_temperature(self.conn, room_id, temp)
+
+    def test_waiting_pack_ages_without_a_room(self):
+        batch = self.lot("tomato", good=10)[0]["batch_id"]
+        ops.age_stock(self.conn, date.today() + timedelta(days=5))
+        self.assertEqual((self.row(batch)["grade"], self.row(batch)["room_id"]), ("moderate", None))
+        ops.age_stock(self.conn, date.today() + timedelta(days=8))
+        self.assertEqual(self.row(batch)["discard_reason"], "expired")
+
+    def test_order_is_within_tamil_nadu_and_all_or_nothing(self):
+        self.stored("tomato", good=40)
+        self.stored("onion", good=30)
+        lines = [{"product": "tomato", "kg": 10}, {"product": "onion", "kg": 31}]
+        with self.assertRaises(ValueError):
+            ops.dispatch_order(self.conn, lines, "Madurai", "", "TN-01", 8)
+        self.assertEqual(sum(b["quantity_kg"] for b in db.stock(self.conn, "tomato")), 40)
+        lines[1]["kg"] = 30
+        with self.assertRaises(ValueError):
+            ops.dispatch_order(self.conn, lines, "Kerala", "", "TN-01", 8)
+        sent = ops.dispatch_order(self.conn, lines, "Madurai", "Melur", "TN-01", 8)
+        self.assertEqual([(s["product"], s["kg"]) for s in sent], [("tomato", 10), ("onion", 30)])
+        self.assertEqual(self.row(sent[0]["batch_id"])["destination"], "Melur, Madurai, Tamil Nadu")
 
     def test_rooms_suit_their_products(self):
         counts = dict(self.conn.execute("SELECT kind, COUNT(*) FROM rooms GROUP BY kind"))
@@ -88,7 +135,7 @@ class ModulesTest(unittest.TestCase):
                 db.connect(path)
 
     def test_chat(self):
-        self.lot("tomato", good=120, bad=5)
+        self.stored("tomato", good=120, bad=5)
         self.assertIn("120 kg good in room G4", chat.answer(self.conn, "Where are the tomatoes?"))
         self.assertIn("banana", chat.answer(self.conn, "tell me about room G5"))
         self.assertIn("tomato: 5 kg", chat.answer(self.conn, "what is in the garbage"))

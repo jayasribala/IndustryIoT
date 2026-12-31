@@ -70,7 +70,11 @@ def seed(conn, samples=True) -> None:
         return
     for product, grade, kg, days_ago in SAMPLE_DELIVERIES:
         day = (date.today() - timedelta(days=days_ago)).isoformat()
-        operations.receive_lot(conn, product, day, {grade: kg})
+        for pack in operations.receive_lot(conn, product, day, {grade: kg}):
+            if pack["room_id"] is None:  # samples go to the suggested room
+                age = conn.execute("SELECT grade FROM batches WHERE batch_id = ?",
+                                   (pack["batch_id"],)).fetchone()["grade"]
+                operations.allot(conn, pack["batch_id"], db.room_for(conn, product, age))
 
 
 if __name__ == "__main__":

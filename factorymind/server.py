@@ -67,8 +67,12 @@ ACTIONS = {
                                   else operations.receive_lot(
                                       c, d["product"], d["received_on"], d["kg"])},
     "/api/sorter": sorter.submit,
-    "/api/dispatch": lambda c, d: {"sent": operations.dispatch(
-        c, d["product"], d["destination"], d["vehicle"], float(d["hours"]), float(d["kg"]))},
+    "/api/allot": lambda c, d: {"room_id": operations.allot(
+        c, d["batch_id"], d["room_id"])},
+    "/api/temperature": lambda c, d: {"temp_c": operations.set_temperature(
+        c, d["room_id"], float(d["temp_c"]))},
+    "/api/dispatch": lambda c, d: {"sent": operations.dispatch_order(
+        c, d["lines"], d["district"], d["place"], d["vehicle"], float(d["hours"]))},
     "/api/garbage": lambda c, d: {"count": operations.empty_garbage(c)},
     "/api/fault": lambda c, d: set_fault(c, d["room_id"], d["on"] is True),
 }

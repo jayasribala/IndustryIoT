@@ -32,7 +32,7 @@
       <label>Received date <input name="received_on" type="date" required></label>
       <label>Product <select name="product" class="products"></select></label>
       <label>Total quantity in kg <input name="total" type="number" min="0.1" max="10000" step="0.1" required></label>
-      <p class="hint">Good stays 8 days, moderate 3 days. Packs hold up to 50 kg and get a room at once. Bad goes to the garbage room.</p>
+      <p class="hint">Good stays 8 days, moderate 3 days. Packs hold up to 50 kg. Choose each pack's room in 2. Rooms. Bad goes to the garbage room.</p>
       <fieldset id="source">
         <legend>Where the quality comes from</legend>
         <label class="inline"><input type="radio" name="source" value="camera" checked> Live camera</label>
@@ -72,6 +72,25 @@
 
   <section id="rooms-by-quality">
     <div class="card wide">
+      <h2>Packs waiting for a room</h2>
+      <p class="hint">Choose the room for each new pack.</p>
+      <div id="waiting"></div>
+    </div>
+    <form id="move-form" class="card">
+      <h2>Move a pack to another room</h2>
+      <label>Pack <select name="batch_id" id="move-batch" required></select></label>
+      <label>New room <select name="room_id" id="move-room" required></select></label>
+      <p class="hint">A pack can move to any room of the same quality.</p>
+      <button>Move pack</button>
+    </form>
+    <form id="temp-form" class="card">
+      <h2>Change room temperature</h2>
+      <label>Room <select name="room_id" id="temp-room" required></select></label>
+      <label>New temperature in °C <input name="temp_c" type="number" min="-2" max="25" step="0.5" required></label>
+      <p id="temp-now" class="hint" role="status"></p>
+      <button>Set temperature</button>
+    </form>
+    <div class="card wide">
       <h2 class="good">Good quality rooms</h2>
       <p class="hint">Good packs stay 8 days. Those not dispatched in 5 days move to a moderate room.</p>
       <div id="good-rooms" class="grid"></div>
@@ -89,12 +108,14 @@
 
   <section id="storage">
     <form id="dispatch-form" class="card">
-      <h2>Dispatch</h2>
-      <label>Product <select name="product" class="products"></select></label>
-      <label>Quantity in kg <input name="kg" type="number" min="0.1" step="0.1" required></label>
-      <label>Destination <input name="destination" required maxlength="80"></label>
+      <h2>Dispatch order</h2>
+      <p class="hint">Within Tamil Nadu. Moderate packs are taken first.</p>
+      <div id="lines"></div>
+      <button id="add-line" type="button">Add vegetable</button>
+      <label>District <select name="district" id="district" required></select></label>
+      <label>Town or shop (optional) <input name="place" maxlength="40"></label>
       <label>Vehicle <input name="vehicle" required maxlength="40"></label>
-      <label>Travel hours <input name="hours" type="number" min="1" max="2000" value="24" required></label>
+      <label>Travel hours <input name="hours" type="number" min="1" max="2000" value="12" required></label>
       <p id="pick" class="hint" role="status"></p>
       <button>Dispatch</button>
     </form>

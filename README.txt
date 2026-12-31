@@ -32,11 +32,12 @@ HOW TO USE
 ----------
 1. Receive        Enter date, product and total kg, then take the figures from
                   the camera, an image or the sorting machine. Good and moderate
-                  are packed in up to 50 kg, given a room and a QR label.
+                  are packed in up to 50 kg with a QR label.
                   Bad goes to the garbage room.
-2. Rooms          Packs listed by quality: good rooms, moderate rooms and the
-                  garbage room.
-3. Dispatch       Send out by kg; moderate goes first. All packs are listed.
+2. Rooms          Choose each new pack's room, move packs between rooms of the
+                  same quality, and change a room's temperature.
+3. Dispatch       Enter an order: vegetables, kg and a Tamil Nadu district.
+                  Moderate goes first. All packs are listed.
 Dashboard         Room temperature, energy and notifications.
 Chat              Ask: "where is tomato?", "room G4", "garbage", "deliveries".
 

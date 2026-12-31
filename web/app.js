@@ -100,18 +100,31 @@ function options(select, values) {
 
 function render(state) {
   const { rooms, batches, alerts, notices, faults } = state;
-  document.querySelectorAll(".products").forEach((s) => options(s, state.products.map((p) => p.name)));
+  productNames = state.products.map((p) => p.name);
+  document.querySelectorAll(".products").forEach((s) => options(s, productNames));
 
   const messages = [...notices, ...alerts.map((a) => a.message)];
   show("#alerts", messages, () => messages.map((m) => el("p", { class: "alert" }, `⚠ ${m}`)));
   $("#rooms").replaceChildren(...rooms.filter((r) => r.kind !== "garbage")
     .map((r) => roomCard(r, faults.includes(r.room_id))));
 
+  const waiting = batches.filter((b) => !b.room_id && !b.dispatched_at)
+    .sort((a, b) => a.batch_id.localeCompare(b.batch_id));
+  latest = state;
+  const temps = rooms.map((r) => r.setpoint_c);
+  show("#waiting", [waiting.map((b) => [b.batch_id, b.grade, b.days_left]), temps], () => [table(
+    ["Batch", "Product", "Grade", "kg", "Days left", "Room", ""],
+    waiting.map(waitingRow))]);
+  if ($("#district").options.length < 2) {
+    $("#district").replaceChildren(el("option", { value: "" }, "Choose a district"),
+      ...state.districts.map((d) => el("option", {}, d)));
+  }
+
   const inStock = batches.filter((b) => b.room_id && b.room_id !== "GARBAGE" && !b.dispatched_at)
     .sort((a, b) => (a.grade !== "moderate") - (b.grade !== "moderate")
       || a.expires_on.localeCompare(b.expires_on) || a.batch_id.localeCompare(b.batch_id));
   const garbage = batches.filter((b) => b.room_id === "GARBAGE" && !b.disposed_at);
-  const roomKey = [inStock.map((b) => [b.batch_id, b.quantity_kg, b.days_left, b.room_id]), rooms.map((r) => r.alert)];
+  const roomKey = [inStock.map((b) => [b.batch_id, b.quantity_kg, b.days_left, b.room_id]), temps, rooms.map((r) => r.alert)];
   for (const kind of ["good", "moderate"]) {
     show(`#${kind}-rooms`, roomKey, () => rooms.filter((r) => r.kind === kind).map((r) => {
       const held = inStock.filter((b) => b.room_id === r.room_id);
@@ -129,6 +142,7 @@ function render(state) {
       act("/api/garbage", {}, (x) => `${x.count} item(s) removed from the garbage room`)) : ""]);
   stockList = inStock;
   showPick();
+  fillRoomForms();
 
   const days = {};
   for (const b of batches) {
@@ -165,7 +179,7 @@ async function refresh() {
   }
 }
 
-// Module 1: receive, grade, pack and allot rooms.
+// Module 1: receive, grade and pack.
 const form1 = () => $("#receive-form");
 
 // A picture on a canvas, at most `size` pixels on its longer side.
@@ -400,35 +414,121 @@ function recorded(result, product, date) {
         binned ? el("p", { class: "bad" }, b.grade === "bad" ? "Bad: to garbage room" : "Expired: to garbage room")
           : el("img", { src: `/api/qr?batch=${encodeURIComponent(b.batch_id)}`, alt: `QR code ${b.batch_id}` }),
         el("figcaption", {}, `${b.batch_id} · ${b.grade} · ${b.kg} kg`),
-        binned ? null : el("figcaption", {}, el("strong", {}, `Room ${b.room_id} · use within ${b.days_left} days`)),
+        binned ? null : el("figcaption", {}, el("strong", {}, `Waiting for a room · use within ${b.days_left} days`)),
         binned ? null : el("figcaption", {}, `Expiry ${b.expires_on}`));
     })),
     button("Print labels", () => window.print()));
 }
 
-// Show what a dispatch would take before it is sent.
+// Module 2: rooms are chosen and their temperatures set by hand.
+let latest = null; // the last state from the server
+
+// The rooms this pack can go to: same quality, with a note on each temperature.
+function roomChoices(batch) {
+  const product = latest.products.find((p) => p.name === batch.product);
+  const suggested = latest.allocation.find((a) => a.product === batch.product && a.grade === batch.grade)?.room_id;
+  return latest.rooms.filter((r) => r.kind === batch.grade && r.room_id !== batch.room_id).map((r) => {
+    const suits = r.setpoint_c >= product.temp_min_c && r.setpoint_c <= product.temp_max_c;
+    const note = !suits ? "temperature does not suit" : r.room_id === suggested ? "suggested" : "temperature suits";
+    return el("option", { value: r.room_id }, `${r.room_id} · ${r.setpoint_c} °C · ${note}`);
+  });
+}
+
+const firstOption = (text) => el("option", { value: "" }, text);
+
+// Replace a list's options only when they change, and keep what was picked.
+function setChoices(selector, choices) {
+  const node = $(selector), picked = node.value;
+  show(selector, choices.map((o) => [o.value, o.textContent]), () => choices);
+  if (choices.some((o) => o.value === picked)) node.value = picked;
+}
+
+function fillRoomForms() {
+  setChoices("#move-batch", [firstOption("Choose a pack"), ...stockList.map((b) =>
+    el("option", { value: b.batch_id }, `${b.product} · ${b.quantity_kg} kg · ${b.room_id} · ${b.batch_id}`))]);
+  const batch = stockList.find((b) => b.batch_id === $("#move-batch").value);
+  setChoices("#move-room", [firstOption("Choose a room"), ...(batch ? roomChoices(batch) : [])]);
+  const rooms = latest.rooms.filter((r) => r.kind !== "garbage");
+  setChoices("#temp-room", [firstOption("Choose a room"),
+    ...rooms.map((r) => el("option", { value: r.room_id }, `${r.room_id} · ${r.products}`))]);
+  const room = rooms.find((r) => r.room_id === $("#temp-room").value);
+  $("#temp-now").textContent = room
+    ? `Now set to ${room.setpoint_c} °C${room.now ? `, reading ${room.now.temp_c.toFixed(1)} °C` : ""}.` : "";
+}
+$("#move-batch").onchange = $("#temp-room").onchange = fillRoomForms;
+
+function waitingRow(batch) {
+  const select = el("select", { "aria-label": `Room for ${batch.batch_id}` },
+    firstOption("Choose a room"), ...roomChoices(batch));
+  return [batch.batch_id, batch.product, batch.grade, batch.quantity_kg, batch.days_left, select,
+    button("Allot", () => select.value
+      ? act("/api/allot", { batch_id: batch.batch_id, room_id: select.value },
+        (r) => `${batch.batch_id} is in room ${r.room_id}`)
+      : notice("Choose a room first.", true))];
+}
+
+onSubmit("#move-form", async (form, data) => {
+  if (await act("/api/allot", data, (r) => `${data.batch_id} moved to room ${r.room_id}`)) form.reset();
+});
+
+onSubmit("#temp-form", async (form, data) => {
+  if (await act("/api/temperature", data, (r) => `${data.room_id} is now set to ${r.temp_c} °C`))
+    form.temp_c.value = "";
+});
+
+// Module 3: an order can hold several vegetables.
 let stockList = [];
+let productNames = [];
+const lineRows = () => [...document.querySelectorAll("#lines .line")];
+
+function addLine() {
+  const select = el("select", { class: "products", "aria-label": "Vegetable" });
+  options(select, productNames);
+  const row = el("div", { class: "line" }, select,
+    el("input", { type: "number", min: "0.1", step: "0.1", required: "", placeholder: "kg", "aria-label": "Quantity in kg" }),
+    button("Remove", () => {
+      if (lineRows().length > 1) row.remove();
+      showPick();
+    }));
+  $("#lines").append(row);
+}
+const orderLines = () => lineRows().map((row) =>
+  ({ product: row.querySelector("select").value, kg: Number(row.querySelector("input").value) }));
+
+// Show what the order would take before it is sent.
 function showPick() {
-  const form = $("#dispatch-form");
-  const stock = stockList.filter((b) => b.product === form.product.value);
-  const available = Math.round(stock.reduce((sum, b) => sum + b.quantity_kg, 0) * 100) / 100;
-  let left = Number(form.kg.value);
-  const parts = [];
-  for (const b of stock) {
-    if (left <= 0) break;
-    const take = Math.min(left, b.quantity_kg);
-    parts.push(`${Math.round(take * 100) / 100} kg of ${b.batch_id} (${b.grade}, ${b.room_id}, expiry ${b.expires_on})`);
-    left -= take;
-  }
-  $("#pick").textContent = `${available} kg in date.` +
-    (parts.length ? ` Will take ${parts.join("; ")}.` : "") + (left > 0.001 ? " Not enough stock." : "");
+  const wanted = {};
+  for (const line of orderLines()) wanted[line.product] = (wanted[line.product] || 0) + line.kg;
+  $("#pick").replaceChildren(...Object.entries(wanted).filter(([product]) => product).map(([product, kg]) => {
+    const stock = stockList.filter((b) => b.product === product);
+    const available = Math.round(stock.reduce((sum, b) => sum + b.quantity_kg, 0) * 100) / 100;
+    let left = kg;
+    const parts = [];
+    for (const b of stock) {
+      if (left <= 0) break;
+      const take = Math.min(left, b.quantity_kg);
+      parts.push(`${Math.round(take * 100) / 100} kg of ${b.batch_id} (${b.grade}, ${b.room_id}, expiry ${b.expires_on})`);
+      left -= take;
+    }
+    return el("p", {}, `${product}: ${available} kg in date.` +
+      (parts.length ? ` Will take ${parts.join("; ")}.` : "") + (left > 0.001 ? " Not enough stock." : ""));
+  }));
 }
 $("#dispatch-form").oninput = showPick;
+$("#add-line").onclick = () => {
+  addLine();
+  showPick();
+};
+addLine();
 
 onSubmit("#dispatch-form", async (form, data) => {
-  const result = await act("/api/dispatch", data, (r) =>
-    `Sent to ${data.destination}: ${r.sent.map((s) => `${s.kg} kg (${s.batch_id})`).join(", ")}`);
-  if (result) form.kg.value = "";
+  const result = await act("/api/dispatch", { ...data, lines: orderLines() }, (r) =>
+    `Sent to ${data.district}: ${r.sent.map((s) => `${s.kg} kg ${s.product} (${s.batch_id})`).join(", ")}`);
+  if (result) {
+    lineRows().slice(1).forEach((row) => row.remove());
+    lineRows()[0].querySelector("input").value = "";
+    form.place.value = "";
+  }
   showPick();
 });
 

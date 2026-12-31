@@ -47,3 +47,6 @@ label.inline input { width: auto; margin-top: 4px; }
 fieldset { border: 1px solid #b9c8bb; border-radius: 6px; margin: 0 0 10px; }
 #check-shot { width: 100%; border-radius: 8px; }
 video { width: 100%; min-height: 180px; background: #17231a; border-radius: 8px; }
+.line { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+.line button { margin: 0; }
+td select { min-width: 150px; }

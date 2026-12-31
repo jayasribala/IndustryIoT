@@ -15,7 +15,11 @@ Then open http://localhost:8000. Ctrl+C stops it.
 ## Rules
 
 - Good produce expires 8 days after receiving, moderate after 3. These apply to every product.
-- Good and moderate are packed in up to 50 kg, each with a QR label, and get a room at once.
+- Good and moderate are packed in up to 50 kg, each with a QR label.
+- In Rooms, each new pack gets a room chosen by hand. A pack can be moved to another room of the same quality.
+- A room's temperature can be changed (-2 to 25 C); its alert range moves with it.
+- Only packs that have a room can be dispatched.
+- A dispatch order can hold several vegetables and goes to a district in Tamil Nadu.
 - 5 good rooms and 3 moderate rooms, shared by products that need a similar temperature.
 - Bad produce goes to the garbage room, and so do expired packs.
 - The screens are 1. Receive, 2. Rooms (by quality) and 3. Dispatch.
